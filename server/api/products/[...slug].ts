@@ -159,7 +159,7 @@ export default defineApi('/api/products', r => {
     const id = num(getRouterParam(e, 'id'))
     const used = get<any>(`SELECT (SELECT COUNT(*) FROM sale_items si JOIN variants v ON v.id=si.variant_id WHERE v.product_id=@p)+(SELECT COUNT(*) FROM purchase_items pi JOIN variants v ON v.id=pi.variant_id WHERE v.product_id=@p)+(SELECT COUNT(*) FROM return_items ri JOIN variants v ON v.id=ri.variant_id WHERE v.product_id=@p)+(SELECT COUNT(*) FROM stock_movements m JOIN variants v ON v.id=m.variant_id WHERE v.product_id=@p AND m.type<>'opening') n`.replace(/@p/g, '?'), id, id, id, id)
     if (used.n > 0) throw bad('This product has sales/purchase/stock history, so it cannot be deleted. Archive it instead.')
-    tx(() => { run('DELETE FROM stock_movements WHERE variant_id IN (SELECT id FROM variants WHERE product_id=?)', id); run('DELETE FROM variants WHERE product_id=?', id); run('DELETE FROM products WHERE id=?', id) })
+    tx(() => { run('DELETE FROM stock_movements WHERE variant_id IN (SELECT id FROM variants WHERE product_id=?)', id); run('DELETE FROM variants WHERE product_id=?', id); run('DELETE FROM product_media WHERE product_id=?', id); run('DELETE FROM products WHERE id=?', id) })
     return { ok: true }
   })
 })

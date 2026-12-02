@@ -3,7 +3,7 @@ import { run } from '../utils/db'
 
 // API segment -> permission module. Segments listed in OPEN only need a login.
 const OPEN = new Set(['auth', 'me', 'app', 'lookup', 'invoice'])
-const MODULE_OF: Record<string, string> = { dashboard: 'dashboard', products: 'products', inventory: 'inventory', purchases: 'purchases', suppliers: 'suppliers', sales: 'sales', orders: 'orders', customers: 'customers', expenses: 'expenses', returns: 'returns', finance: 'finance', reports: 'reports', insights: 'reports', marketing: 'marketing', staff: 'staff', settings: 'settings', system: 'system', upload: 'products' }
+const MODULE_OF: Record<string, string> = { dashboard: 'dashboard', products: 'products', inventory: 'inventory', purchases: 'purchases', suppliers: 'suppliers', sales: 'sales', orders: 'orders', customers: 'customers', expenses: 'expenses', returns: 'returns', finance: 'finance', reports: 'reports', insights: 'reports', marketing: 'marketing', staff: 'staff', settings: 'settings', system: 'system', upload: 'products', drive: 'products' }
 
 export default defineEventHandler((event) => {
   const path = event.path.split('?')[0]

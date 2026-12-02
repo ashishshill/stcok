@@ -19,6 +19,27 @@ async function upload(e: Event) {
   for (const file of files) { const fd = new FormData(); fd.append('file', file); const r = await api('/api/upload', { method: 'POST', body: fd }); p.images.push(r.url) }
   ;(e.target as HTMLInputElement).value = ''
 }
+// ---- Google Drive media (images + videos, downloadable by anyone with the link) ----
+const media = ref<any[]>([]); const drive = ref<any>({ configured: false, connected: false }); const mediaBusy = ref(false); const preview = ref<any>(null)
+async function loadMedia() {
+  drive.value = await api('/api/drive/status', { silent: true }).catch(() => drive.value)
+  if (!isNew.value) media.value = await api('/api/drive/media/' + route.params.id, { silent: true }).catch(() => [])
+}
+onMounted(loadMedia)
+async function uploadMedia(e: Event) {
+  const input = e.target as HTMLInputElement; const files = Array.from(input.files || []); if (!files.length) return
+  mediaBusy.value = true
+  try {
+    const fd = new FormData(); files.forEach(f => fd.append('file', f))
+    const r = await api('/api/drive/upload/' + route.params.id, { method: 'POST', body: fd })
+    media.value.push(...r.media); r.errors.forEach((m: string) => toast(m, 'err'))
+    if (r.media.length) toast(r.media.length + ' file(s) uploaded to Google Drive', 'ok')
+  } catch {} finally { mediaBusy.value = false; input.value = '' }
+}
+async function removeMedia(m: any) {
+  if (!confirm(`Delete "${m.name}" from this product and from Google Drive?`)) return
+  if (await attempt(() => api('/api/drive/media/' + m.id, { method: 'DELETE' }), 'Deleted')) media.value = media.value.filter(x => x.id !== m.id)
+}
 const list = (s: string) => s.split(/[,\n]/).map(x => x.trim()).filter(Boolean)
 function generate() {
   const colors = list(gen.colors); const sizes = list(gen.sizes)
@@ -71,6 +92,30 @@ async function save() {
     </div><label class="f" style="margin-top:10px">Description<textarea v-model="p.description" /></label></div>
     <div class="card"><h2>Images</h2><div class="row"><div v-for="(u, i) in p.images" :key="u" style="text-align:center"><img :src="u" style="width:90px;height:90px;object-fit:cover;border-radius:4px"><br><button class="btn btn-sm btn-danger" @click="p.images.splice(i, 1)">Remove</button></div></div>
       <input type="file" accept="image/*" multiple @change="upload"></div>
+    <div class="card"><h2>Photos & videos (Google Drive)</h2>
+      <div v-if="isNew" class="muted">Save the product first, then upload photos and videos.</div>
+      <div v-else-if="!drive.configured" class="muted">Google Drive is not set up. Add <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code> and <code>GOOGLE_DRIVE_FOLDER_ID</code> to the <code>.env</code> file and restart.</div>
+      <div v-else-if="!drive.connected" class="muted">Not connected. <a v-if="useUser().value?.role === 'admin'" class="btn btn-sm btn-primary" href="/api/drive/connect">Connect Google Drive</a><span v-else>Ask an admin to connect Google Drive.</span></div>
+      <template v-else>
+        <div class="row" style="flex-wrap:wrap;gap:10px">
+          <div v-for="m in media" :key="m.id" style="width:150px;text-align:center">
+            <a href="#" @click.prevent="preview = m"><img :src="m.thumb" referrerpolicy="no-referrer" style="width:150px;height:110px;object-fit:cover;border-radius:4px;background:#e5e7eb"><div v-if="m.kind === 'video'" class="muted">▶ video</div></a>
+            <div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="m.name">{{ m.name }}</div>
+            <a class="btn btn-sm" :href="m.download" target="_blank" rel="noopener">Download</a> <button class="btn btn-sm btn-danger" @click="removeMedia(m)">✕</button>
+          </div>
+          <div v-if="!media.length" class="muted">No photos or videos yet.</div>
+        </div>
+        <label class="f" style="margin-top:10px">Add photos / videos (images up to 10 MB, videos up to 200 MB)<input type="file" accept="image/*,video/*" multiple :disabled="mediaBusy" @change="uploadMedia"></label>
+        <div v-if="mediaBusy" class="muted">Uploading to Google Drive… please wait.</div>
+      </template>
+      <div v-if="preview" style="position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:50;display:flex;align-items:center;justify-content:center" @click.self="preview = null">
+        <div style="background:#fff;padding:10px;border-radius:8px;width:min(900px,95vw)">
+          <iframe v-if="preview.kind === 'video'" :src="preview.preview" style="width:100%;height:60vh;border:0" allow="autoplay" allowfullscreen />
+          <img v-else :src="preview.thumb.replace('w600', 'w1600')" referrerpolicy="no-referrer" style="max-width:100%;max-height:75vh;display:block;margin:auto">
+          <div class="spread" style="margin-top:8px"><b>{{ preview.name }}</b><span><a class="btn btn-sm" :href="preview.download" target="_blank" rel="noopener">Download</a> <button class="btn btn-sm" @click="preview = null">Close</button></span></div>
+        </div>
+      </div>
+    </div>
     <div class="card"><h2>Variations (color / size) and stock</h2>
       <div class="filters"><label class="f" style="flex:1">Colors (comma separated)<input v-model="gen.colors" placeholder="Black, White, Brown"></label><label class="f" style="flex:2">Sizes (comma separated)<input v-model="gen.sizes"></label><button class="btn" @click="generate">Generate grid</button><button class="btn" @click="addRow">+ Add row</button></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Color</th><th>Size</th><th>Variant SKU (auto)</th><th>Barcode</th><th class="r">{{ isNew ? 'Opening stock' : 'Stock (change in Inventory)' }}</th><th></th></tr></thead>
