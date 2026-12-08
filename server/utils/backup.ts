@@ -1,6 +1,6 @@
 import { mkdirSync, cpSync, existsSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { all, get, run, getDb, BACKUP_DIR, UPLOAD_DIR } from './db'
+import { all, get, run, getDb, BACKUP_DIR, UPLOAD_DIR, IS_CF } from './db'
 import { getSetting } from './settings'
 import { logError } from './log'
 
@@ -12,6 +12,7 @@ export function dirSize(dir: string): number {
 }
 /** Creates data/backups/<name>/velora.db (+ uploads/ copy). Safe while the app is running. */
 export function createBackup(kind: 'auto' | 'manual', note = '') {
+  if (IS_CF) throw Object.assign(new Error('File backups are not available on Cloudflare. Use Export (JSON) or Cloudflare point-in-time recovery.'), { statusCode: 400 })
   const d = new Date(); const p = (n: number) => String(n).padStart(2, '0')
   const base = `${kind}-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
   let name = base; for (let i = 2; existsSync(join(BACKUP_DIR, name)); i++) name = `${base}-${i}`

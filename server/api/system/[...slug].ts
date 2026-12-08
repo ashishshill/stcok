@@ -1,18 +1,18 @@
 import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync, readdirSync, statSync, cpSync } from 'node:fs'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { defineApi, body, bad, qs, num, like } from '../../utils/api'
-import { all, get, run, getDb, replaceDbFile, DB_PATH, DATA_DIR, UPLOAD_DIR, BACKUP_DIR } from '../../utils/db'
+import { all, get, run, getDb, replaceDbFile, DB_PATH, DATA_DIR, UPLOAD_DIR, BACKUP_DIR, IS_CF } from '../../utils/db'
 import { requireAdmin } from '../../utils/auth'
 import { createBackup, dirSize } from '../../utils/backup'
 import { getSetting } from '../../utils/settings'
 
 const TABLES = () => all<any>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(r => r.name as string)
 const BLOCK = new Set(['sessions'])
+const noCf = () => { if (IS_CF) throw bad('Not available on Cloudflare hosting. Use Export (JSON); Cloudflare keeps 30-day point-in-time recovery.') }
 
 function health() {
-  const integrity = all<any>('PRAGMA integrity_check').map(r => r.integrity_check)
+  const integrity = IS_CF ? ['ok'] : all<any>('PRAGMA integrity_check').map(r => r.integrity_check)
   const checks = [
     { name: 'Database integrity', ok: integrity.length === 1 && integrity[0] === 'ok', detail: integrity.join('; ') },
     { name: 'Negative stock variants', ok: !get<any>('SELECT COUNT(*) c FROM variants WHERE stock < 0')!.c, detail: `${get<any>('SELECT COUNT(*) c FROM variants WHERE stock < 0')!.c} found` },
@@ -32,21 +32,21 @@ function health() {
 export default defineApi('/api/system', r => {
   r.get('/overview', (e) => {
     requireAdmin(e)
-    const pc = get<any>('PRAGMA page_count')?.page_count, ps = get<any>('PRAGMA page_size')?.page_size
+    const pc = IS_CF ? 0 : get<any>('PRAGMA page_count')?.page_count, ps = IS_CF ? 0 : get<any>('PRAGMA page_size')?.page_size
     const tables = TABLES().map(name => ({ name, rows: get<any>(`SELECT COUNT(*) c FROM "${name}"`)!.c }))
     return {
-      node: process.version, dataDir: DATA_DIR,
-      dbSize: existsSync(DB_PATH) ? statSync(DB_PATH).size : 0, dbPages: pc, pageSize: ps, journal: get<any>('PRAGMA journal_mode')?.journal_mode,
-      uploadsSize: dirSize(UPLOAD_DIR), uploadsCount: existsSync(UPLOAD_DIR) ? readdirSync(UPLOAD_DIR).length : 0, backupsSize: dirSize(BACKUP_DIR),
+      node: IS_CF ? 'Cloudflare Workers' : process.version, dataDir: IS_CF ? 'Cloudflare Durable Object' : DATA_DIR,
+      dbSize: IS_CF ? 0 : existsSync(DB_PATH) ? statSync(DB_PATH).size : 0, dbPages: pc, pageSize: ps, journal: IS_CF ? 'n/a' : get<any>('PRAGMA journal_mode')?.journal_mode,
+      uploadsSize: IS_CF ? get<any>('SELECT COALESCE(SUM(size),0) s FROM upload_files')!.s : dirSize(UPLOAD_DIR), uploadsCount: IS_CF ? get<any>('SELECT COUNT(*) c FROM upload_files')!.c : existsSync(UPLOAD_DIR) ? readdirSync(UPLOAD_DIR).length : 0, backupsSize: IS_CF ? 0 : dirSize(BACKUP_DIR),
       lastBackup: get<any>('SELECT * FROM backups ORDER BY id DESC LIMIT 1') || null, autoBackup: getSetting('auto_backup', '1') === '1',
       tables, health: health(), errorCount: get<any>('SELECT COUNT(*) c FROM error_logs')!.c
     }
   })
   r.get('/health', (e) => { requireAdmin(e); return health() })
-  r.post('/optimize', (e) => { requireAdmin(e); getDb().exec('ANALYZE; VACUUM;'); return { ok: true } })
+  r.post('/optimize', (e) => { requireAdmin(e); if (IS_CF) return { ok: true }; getDb().exec('ANALYZE; VACUUM;'); return { ok: true } })
 
   // ---- backups ----
-  r.get('/backups', (e) => { requireAdmin(e); return all<any>('SELECT * FROM backups ORDER BY id DESC').map(b => ({ ...b, exists: existsSync(join(BACKUP_DIR, b.name, 'velora.db')) })) })
+  r.get('/backups', (e) => { requireAdmin(e); return all<any>('SELECT * FROM backups ORDER BY id DESC').map(b => ({ ...b, exists: !IS_CF && existsSync(join(BACKUP_DIR, b.name, 'velora.db')) })) })
   r.post('/backups', async (e) => { requireAdmin(e); const b = await body(e); return createBackup('manual', String(b.note || '')) })
   r.delete('/backups/:id', (e) => {
     requireAdmin(e); const b = get<any>('SELECT * FROM backups WHERE id=?', num(getRouterParam(e, 'id'))); if (!b) throw bad('Backup not found', 404)
@@ -58,7 +58,7 @@ export default defineApi('/api/system', r => {
     setHeader(e, 'Content-Disposition', `attachment; filename="${b.name}.db"`); setHeader(e, 'Content-Type', 'application/octet-stream'); return sendStream(e, createReadStream(f))
   })
   r.post('/backups/:id/restore', async (e) => {
-    requireAdmin(e); const b = get<any>('SELECT * FROM backups WHERE id=?', num(getRouterParam(e, 'id')))
+    requireAdmin(e); noCf(); const b = get<any>('SELECT * FROM backups WHERE id=?', num(getRouterParam(e, 'id')))
     const src = b && join(BACKUP_DIR, b.name, 'velora.db'); if (!src || !existsSync(src)) throw bad('Backup file missing', 404)
     const keepName = b.name
     const safety = createBackup('manual', `Safety copy before restoring ${keepName}`)
@@ -71,11 +71,11 @@ export default defineApi('/api/system', r => {
   })
   // restore from an uploaded .db file
   r.post('/restore-upload', async (e) => {
-    requireAdmin(e)
+    requireAdmin(e); noCf()
     const parts = await readMultipartFormData(e); const f = parts?.find(p => p.name === 'file' && p.filename)
     if (!f) throw bad('Choose a .db backup file')
     const dir = join(tmpdir(), 'velora-restore'); mkdirSync(dir, { recursive: true }); const tmp = join(dir, 'upload.db'); writeFileSync(tmp, f.data)
-    try { const t = new DatabaseSync(tmp); const ok = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE name IN ('products','sales','users')").get() as any; t.close(); if (ok.c < 3) throw new Error('not a Velora database') } catch (err: any) { rmSync(tmp, { force: true }); throw bad('This file is not a valid Velora backup: ' + err.message) }
+    try { const { DatabaseSync } = await import('node:sqlite'); const t = new DatabaseSync(tmp); const ok = t.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE name IN ('products','sales','users')").get() as any; t.close(); if (ok.c < 3) throw new Error('not a Velora database') } catch (err: any) { rmSync(tmp, { force: true }); throw bad('This file is not a valid Velora backup: ' + err.message) }
     const safety = createBackup('manual', 'Safety copy before restoring uploaded file')
     const bkRows = all<any>('SELECT name,kind,size,note,created_at FROM backups')
     replaceDbFile(tmp); rmSync(tmp, { force: true })
@@ -84,7 +84,7 @@ export default defineApi('/api/system', r => {
   })
   // download a fresh copy of the live database
   r.get('/download-db', (e) => {
-    requireAdmin(e); const dir = join(tmpdir(), 'velora-dl'); mkdirSync(dir, { recursive: true }); const f = join(dir, `velora-${Date.now()}.db`)
+    requireAdmin(e); noCf(); const dir = join(tmpdir(), 'velora-dl'); mkdirSync(dir, { recursive: true }); const f = join(dir, `velora-${Date.now()}.db`)
     getDb().exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`)
     setHeader(e, 'Content-Disposition', `attachment; filename="velora-${new Date().toISOString().slice(0, 10)}.db"`); setHeader(e, 'Content-Type', 'application/octet-stream')
     const s = createReadStream(f); s.on('close', () => rmSync(f, { force: true })); return sendStream(e, s)
@@ -109,6 +109,10 @@ export default defineApi('/api/system', r => {
     requireAdmin(e)
     const used = new Set<string>(); for (const p of all<any>('SELECT images FROM products')) { try { JSON.parse(p.images).forEach((u: string) => used.add(u.replace('/uploads/', ''))) } catch {} }
     const logo = getSetting('business_logo'); if (logo) used.add(logo.replace('/uploads/', ''))
+    if (IS_CF) {
+      const rows = all<any>('SELECT name,size FROM upload_files'); const unused = rows.filter(f => !used.has(f.name))
+      return { uploads: rows.length, uploadsSize: rows.reduce((a, b) => a + b.size, 0), unused, unusedSize: unused.reduce((a, b) => a + b.size, 0), backupsSize: 0, dbSize: 0 }
+    }
     const files = existsSync(UPLOAD_DIR) ? readdirSync(UPLOAD_DIR) : []
     const unused = files.filter(f => !used.has(f)).map(f => ({ name: f, size: statSync(join(UPLOAD_DIR, f)).size }))
     return { uploads: files.length, uploadsSize: dirSize(UPLOAD_DIR), unused, unusedSize: unused.reduce((a, b) => a + b.size, 0), backupsSize: dirSize(BACKUP_DIR), dbSize: statSync(DB_PATH).size }
@@ -117,6 +121,7 @@ export default defineApi('/api/system', r => {
     requireAdmin(e)
     const used = new Set<string>(); for (const p of all<any>('SELECT images FROM products')) { try { JSON.parse(p.images).forEach((u: string) => used.add(u.replace('/uploads/', ''))) } catch {} }
     const logo = getSetting('business_logo'); if (logo) used.add(logo.replace('/uploads/', ''))
+    if (IS_CF) { let n = 0; for (const f of all<any>('SELECT name FROM upload_files')) if (!used.has(f.name)) { run('DELETE FROM upload_files WHERE name=?', f.name); n++ } return { removed: n } }
     let n = 0; for (const f of existsSync(UPLOAD_DIR) ? readdirSync(UPLOAD_DIR) : []) if (!used.has(f)) { rmSync(join(UPLOAD_DIR, f), { force: true }); n++ }
     return { removed: n }
   })
