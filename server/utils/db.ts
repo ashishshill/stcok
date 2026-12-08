@@ -15,7 +15,7 @@ const TZ_HOURS = Number(process.env.VELORA_TZ_OFFSET ?? 6) // Asia/Dhaka; Worker
 
 /** Minimal node:sqlite-compatible wrapper over a Durable Object's synchronous SQL storage. */
 class CfDb {
-  constructor(private state: any) {}
+  constructor(public state: any) {}
   private sql(q: string) { return q.replace(/'localtime'/g, `'${TZ_HOURS >= 0 ? '+' : ''}${TZ_HOURS} hours'`) }
   private q(sql: string, p: any[]) { return (this.state.storage.sql.exec(this.sql(sql), ...p) as any).toArray() as any[] }
   exec(sql: string) { this.state.storage.sql.exec(this.sql(sql)).toArray() }
@@ -52,7 +52,11 @@ export function openDb(): DatabaseSync {
   seed(db)
   return db
 }
-export function getDb(): DatabaseSync { return (_db ||= openDb()) }
+export function getDb(): DatabaseSync {
+  // Cloudflare: a restarted Durable Object has new storage; never reuse a handle from an older instance.
+  if (IS_CF && _db && _db.state !== (globalThis as any).__veloraDO) _db = null
+  return (_db ||= openDb())
+}
 export function closeDb() { if (_db) { try { _db.close() } catch {} _db = null } }
 
 /** Replace the live database with another db file (used by restore). */
